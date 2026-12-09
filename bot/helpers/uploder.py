@@ -4,13 +4,11 @@ from ..settings import bot_set
 from .message import send_message, edit_message
 from .utils import *
 
-#
-#
-#  TASK HANDLER
-#
-#
 
 async def track_upload(metadata, user, disable_link=False):
+    if not metadata.get('filepath') or not os.path.exists(metadata['filepath']):
+        return
+
     if bot_set.upload_mode == 'Local':
         await local_upload(metadata, user)
     elif bot_set.upload_mode == 'Telegram':
@@ -24,7 +22,6 @@ async def track_upload(metadata, user, disable_link=False):
         os.remove(metadata['filepath'])
     except FileNotFoundError:
         pass
-        
 
 
 async def album_upload(metadata, user):
@@ -33,7 +30,7 @@ async def album_upload(metadata, user):
     elif bot_set.upload_mode == 'Telegram':
         if bot_set.album_zip:
             for item in metadata['folderpath']:
-                await send_message(user,item,'doc', 
+                await send_message(user, item, 'doc', 
                     caption=await create_simple_text(metadata, user)
                 )
         else:
@@ -57,11 +54,11 @@ async def artist_upload(metadata, user):
     elif bot_set.upload_mode == 'Telegram':
         if bot_set.artist_zip:
             for item in metadata['folderpath']:
-                await send_message(user,item,'doc', 
+                await send_message(user, item, 'doc', 
                     caption=await create_simple_text(metadata, user)
                 )
         else:
-            pass # artist telegram uploads are handled by album fucntion
+            pass
     else:
         rclone_link, index_link = await rclone_upload(user, metadata['folderpath'])
         if metadata['poster_msg']:
@@ -75,14 +72,13 @@ async def artist_upload(metadata, user):
     await cleanup(None, metadata)
 
 
-
 async def playlist_upload(metadata, user):
     if bot_set.upload_mode == 'Local':
         await local_upload(metadata, user)
     elif bot_set.upload_mode == 'Telegram':
         if bot_set.playlist_zip:
             for item in metadata['folderpath']:
-                await send_message(user,item,'doc', 
+                await send_message(user, item, 'doc', 
                     caption=await create_simple_text(metadata, user)
                 )
         else:
@@ -93,11 +89,13 @@ async def playlist_upload(metadata, user):
                 await rclone_upload(user, f"{Config.DOWNLOAD_BASE_DIR}/{user['r_id']}/")
             else:
                 for track in metadata['tracks']:
+                    if not track.get('filepath') or not os.path.exists(track['filepath']):
+                        continue
                     try:
                         rclone_link, index_link = await rclone_upload(user, track['filepath'])
                         if not bot_set.disable_sort_link:
                             await post_simple_message(user, track, rclone_link, index_link)
-                    except ValueError: # might try to upload track which is not available
+                    except ValueError:
                         pass
         else:
             rclone_link, index_link = await rclone_upload(user, metadata['folderpath'])
@@ -109,20 +107,10 @@ async def playlist_upload(metadata, user):
             else:
                 await post_simple_message(user, metadata, rclone_link, index_link)
 
-#
-#
-#  CORE
-#
-#
+    await cleanup(user, metadata)
+
 
 async def rclone_upload(user, realpath):
-    """
-    Args:
-        user: user details
-        realpath: full path to (not used for uploading)
-    Returns:
-        rclone_link, index_link
-    """
     path = f"{Config.DOWNLOAD_BASE_DIR}/{user['r_id']}/"
     cmd = f'rclone copy --config ./rclone.conf "{path}" "{Config.RCLONE_DEST}"'
     task = await asyncio.create_subprocess_shell(cmd)
@@ -132,22 +120,16 @@ async def rclone_upload(user, realpath):
 
 
 async def local_upload(metadata, user):
-    """
-    Copies directory to local storage and merges contents if the destination exists.
-    Args:
-        metadata: metadata dict of item
-        user: user details
-    """
     to_move = f"{Config.DOWNLOAD_BASE_DIR}/{user['r_id']}/{metadata['provider']}"
+    if not os.path.exists(to_move):
+        return
     destination = os.path.join(Config.LOCAL_STORAGE, os.path.basename(to_move))
 
-    # If the destination directory exists, merge contents
     if os.path.exists(destination):
         for item in os.listdir(to_move):
             src_item = os.path.join(to_move, item)
             dest_item = os.path.join(destination, item)
 
-            # If it's a file, copy it; if it's a directory, use copytree
             if os.path.isdir(src_item):
                 if not os.path.exists(dest_item):
                     shutil.copytree(src_item, dest_item)
@@ -160,20 +142,12 @@ async def local_upload(metadata, user):
 
 
 async def telegram_upload(track, user):
-    """
-    Only upload a single track
-    Args:
-        track: track metadata
-        """
+    if not track.get('filepath') or not os.path.exists(track['filepath']):
+        return
     await send_message(user, track['filepath'], 'audio', meta=track)
 
 
 async def batch_telegram_upload(metadata, user):
-    """
-    Args:
-        metadata: full metadata
-        user: user details
-    """
     if metadata['type'] == 'album' or metadata['type'] == 'playlist':
         for track in metadata['tracks']:
             try:
@@ -183,4 +157,7 @@ async def batch_telegram_upload(metadata, user):
     elif metadata['type'] == 'artist':
         for album in metadata['albums']:
             for track in album['tracks']:
-                await telegram_upload(track, user)
+                try:
+                    await telegram_upload(track, user)
+                except FileNotFoundError:
+                    pass
