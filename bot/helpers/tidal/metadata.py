@@ -6,45 +6,40 @@ from ..metadata import metadata as base_meta
 from ..metadata import create_cover_file
 
 
-
 async def get_track_metadata(track_id, t_meta, r_id, cover=None, thumbnail=False):
-    """
-    Args:
-        item_id : track id
-        t_meta : raw metadata from tidal (pre-fetched)
-    Returns:
-        metadata: dict
-    """
-
     metadata = copy.deepcopy(base_meta)
 
     metadata['tempfolder'] += f"{r_id}-temp/"
 
     metadata['itemid'] = track_id
-    metadata['copyright'] = t_meta['copyright']
+    metadata['copyright'] = t_meta.get('copyright') or ''
     metadata['albumartist'] = t_meta['artist']['name']
     metadata['artist'] = get_artists_name(t_meta)
     metadata['album'] = t_meta['album']['title']
-    metadata['isrc'] = t_meta['isrc']
+    metadata['isrc'] = t_meta.get('isrc') or ''
 
     metadata['title'] = t_meta['title']
-    if t_meta['version']:
+    if t_meta.get('version'):
         metadata['title'] += f' ({t_meta["version"]})'
 
-    # title might have '/' in it
     metadata['title'] = metadata['title'].replace('/', ' ')
 
-    metadata['duration'] = t_meta['duration']
-    metadata['explicit'] = t_meta['explicit']
-    metadata['tracknumber'] = t_meta['trackNumber']
+    metadata['duration'] = t_meta.get('duration') or 0
+    metadata['explicit'] = t_meta.get('explicit', False)
+    metadata['tracknumber'] = t_meta.get('trackNumber') or 1
 
-    parsed_date = datetime.strptime(t_meta['streamStartDate'], '%Y-%m-%dT%H:%M:%S.%f%z')
-    metadata['date'] = str(parsed_date.date())
+    if t_meta.get('streamStartDate'):
+        try:
+            parsed_date = datetime.strptime(t_meta['streamStartDate'], '%Y-%m-%dT%H:%M:%S.%f%z')
+            metadata['date'] = str(parsed_date.date())
+        except Exception:
+            metadata['date'] = str(t_meta['streamStartDate'])[:10]
+    else:
+        metadata['date'] = ''
 
     metadata['provider'] = 'Tidal'
     metadata['type'] = 'track'
 
-    # reuse albumart if possible
     metadata['cover'] = cover if cover else await get_cover(t_meta['album'].get('cover'), metadata)
     metadata['thumbnail'] = thumbnail if thumbnail else await get_cover(t_meta['album'].get('cover'), metadata, True)
 
@@ -58,30 +53,60 @@ async def get_album_metadata(album_id, a_meta, t_meta, r_id):
 
     metadata['itemid'] = album_id
     metadata['albumartist'] = a_meta['artist']['name']
-    metadata['upc'] = a_meta['upc']
+    metadata['upc'] = a_meta.get('upc') or ''
     metadata['title'] = a_meta['title']
-    if a_meta['version']:
+    if a_meta.get('version'):
         metadata['title'] += f' ({a_meta["version"]})'
     metadata['album'] = a_meta['title']
     metadata['artist'] = get_artists_name(a_meta)
-    metadata['date'] = a_meta['releaseDate']
-    metadata['totaltracks'] = a_meta['numberOfTracks']
-    metadata['duration'] = a_meta['duration']
-    metadata['copyright'] = a_meta['copyright']
-    metadata['explicit'] = a_meta['explicit']
-    metadata['totalvolume'] = a_meta['numberOfVolumes']
+    metadata['date'] = a_meta.get('releaseDate') or ''
+    metadata['totaltracks'] = a_meta.get('numberOfTracks') or len(t_meta.get('items', []))
+    metadata['duration'] = a_meta.get('duration') or 0
+    metadata['copyright'] = a_meta.get('copyright') or ''
+    metadata['explicit'] = a_meta.get('explicit', False)
+    metadata['totalvolume'] = a_meta.get('numberOfVolumes') or 1
     metadata['provider'] = 'Tidal'
     metadata['type'] = 'album'
 
     metadata['cover'] = await get_cover(a_meta.get('cover'), metadata)
     metadata['thumbnail'] = await get_cover(a_meta.get('cover'), metadata, True)
 
-
     metadata['tracks'] = []
     for track in t_meta['items']:
         track_meta = await get_track_metadata(track['id'], track, r_id, metadata['cover'], metadata['thumbnail'])
         metadata['tracks'].append(track_meta)
     
+    return metadata
+
+
+async def get_playlist_metadata(playlist_id, p_meta, t_meta, r_id):
+    metadata = copy.deepcopy(base_meta)
+
+    metadata['tempfolder'] += f"{r_id}-temp/"
+
+    metadata['itemid'] = playlist_id
+    metadata['title'] = p_meta.get('title', f'Tidal Playlist {playlist_id}').replace('/', ' ')
+    metadata['album'] = metadata['title']
+    creator = p_meta.get('creator', {}).get('name') or 'Tidal'
+    metadata['artist'] = creator
+    metadata['albumartist'] = creator
+    metadata['totaltracks'] = p_meta.get('numberOfTracks') or len(t_meta.get('items', []))
+    metadata['duration'] = p_meta.get('duration') or 0
+    metadata['provider'] = 'Tidal'
+    metadata['type'] = 'playlist'
+
+    cover_id = p_meta.get('squareImage') or p_meta.get('image')
+    metadata['cover'] = await get_cover(cover_id, metadata)
+    metadata['thumbnail'] = await get_cover(cover_id, metadata, True)
+
+    metadata['tracks'] = []
+    for track in t_meta.get('items', []):
+        try:
+            track_meta = await get_track_metadata(track['id'], track, r_id)
+            metadata['tracks'].append(track_meta)
+        except Exception:
+            continue
+
     return metadata
 
 
