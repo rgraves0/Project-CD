@@ -39,9 +39,14 @@ async def download_track(c, msg:Message):
                 await send_message(user, lang.s.TASK_COMPLETED)
             except Exception as e:
                 LOGGER.error(e)
-            await c.delete_messages(msg.chat.id, user['bot_msg'].id)
-            await cleanup(user) # deletes uploaded files
-            await antiSpam(msg.from_user.id, msg.chat.id, True)
+            finally:
+                try:
+                    await c.delete_messages(msg.chat.id, user['bot_msg'].id)
+                except Exception:
+                    pass
+                await cleanup(user)
+                await antiSpam(msg.from_user.id, msg.chat.id, True)
+
 
 async def start_link(link:str, user:dict):
     tidal = ["https://tidal.com", "https://listen.tidal.com", "tidal.com", "listen.tidal.com"]
