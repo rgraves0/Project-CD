@@ -22,18 +22,9 @@ from .message import send_message, edit_message
 
 
 MAX_SIZE = 1.9 * 1024 * 1024 * 1024  # 2GB
-# download folder structure : BASE_DOWNLOAD_DIR + message_r_id
+
 
 async def download_file(url, path, retries=3, timeout=30):
-    """
-    Args:
-        url (str): URL to download.
-        path (str): Path including filename with extension.
-        retries (int): Number of retries in case of failure.
-        timeout (int): Timeout duration for the request in seconds.
-    Returns:
-        str or None: Error message if any, else None.
-    """
     os.makedirs(os.path.dirname(path), exist_ok=True)
     
     for attempt in range(1, retries + 1):
@@ -53,7 +44,7 @@ async def download_file(url, path, retries=3, timeout=30):
         except aiohttp.ClientError as e:
             if attempt == retries:
                 return f"Connection failed after {retries} attempts: {str(e)}"
-            await asyncio.sleep(2 ** attempt)  # Exponential backoff
+            await asyncio.sleep(2 ** attempt)
         except asyncio.TimeoutError:
             if attempt == retries:
                 return "Download failed due to timeout."
@@ -62,16 +53,7 @@ async def download_file(url, path, retries=3, timeout=30):
             return e
 
 
-
 async def format_string(text:str, data:dict, user=None):
-    """
-    Args:
-        text: text to be formatted
-        data: source info
-        user: user details
-    Returns:
-        str
-    """
     text = text.replace(R'{title}', data['title'])
     text = text.replace(R'{album}', data['album'])
     text = text.replace(R'{artist}', data['artist'])
@@ -96,37 +78,26 @@ async def format_string(text:str, data:dict, user=None):
     return text
 
 
-
 async def run_concurrent_tasks(tasks, progress_details=None):
-    """
-    Args:
-        tasks: (list) async functions to be run
-        progress_details: details for progress message (dict)    
-    """
     semaphore = asyncio.Semaphore(Config.MAX_WORKERS)
 
     i = [0]
     l = len(tasks)
     async def sem_task(task):
         async with semaphore:
-            result = await task
+            try:
+                result = await task
+            except Exception as e:
+                LOGGER.error(f"Concurrent task skipped due to error: {e}")
+                result = False
+            i[0] += 1
             if progress_details and result:
-                i[0]+=1 # currently done
                 await progress_message(i[0], l, progress_details)
 
     await asyncio.gather(*(sem_task(task) for task in tasks))
 
 
 async def create_link(path, basepath):
-    """
-    Creates rclone and index link
-    Args:
-        path: full real path
-        basepath: to remove bot folder from real path (DOWNLOADS/r_id/)
-    Returns:
-        rclone_link: link from rclone
-        index_link: index link if enabled
-    """
     path = str(Path(path).relative_to(basepath))
 
     rclone_link = None
@@ -149,7 +120,7 @@ async def create_link(path, basepath):
             LOGGER.debug(f"Failed to get link: {error_message}")
     if bot_set.link_options == 'Index' or bot_set.link_options=='Both':
         if Config.INDEX_LINK:
-            index_link =  Config.INDEX_LINK + '/' + quote(path)
+            index_link = Config.INDEX_LINK + '/' + quote(path)
 
     return rclone_link, index_link
 
@@ -165,12 +136,6 @@ async def zip_handler(folderpath):
 
 
 def split_zip_folder(folderpath) -> list:
-    """
-    Args:
-        folderpath: path to folder to zip
-    Returns:
-        list of zip file paths
-    """
     zip_paths = []
     part_num = 1
     current_size = 0
@@ -185,7 +150,7 @@ def split_zip_folder(folderpath) -> list:
         with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
             for file_path, arcname in files_to_add:
                 zipf.write(file_path, arcname)
-                os.remove(file_path)  # Delete the file after zipping
+                os.remove(file_path)
         return zip_path
 
     for root, dirs, files in os.walk(folderpath):
@@ -194,18 +159,15 @@ def split_zip_folder(folderpath) -> list:
             file_size = os.path.getsize(file_path)
             arcname = os.path.relpath(file_path, folderpath)
 
-            # If adding this file would exceed the max size, create a zip for the current files
             if current_size + file_size > MAX_SIZE:
                 zip_paths.append(add_to_zip(folderpath, current_files))
                 part_num += 1
-                current_files = []  # Reset for the next zip part
+                current_files = []
                 current_size = 0
 
-            # Add the file to the current group
             current_files.append((file_path, arcname))
             current_size += file_size
 
-    # Create the final zip with any remaining files
     if current_files:
         zip_paths.append(add_to_zip(folderpath, current_files))
 
@@ -213,12 +175,6 @@ def split_zip_folder(folderpath) -> list:
 
 
 def zip_folder(folderpath) -> str:
-    """
-    Args:
-        folderpath (str): The path of the folder to zip.
-    Returns:
-        str: The path to the created zip file.
-    """
     zip_path = f"{folderpath}.zip"
     
     with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
@@ -226,26 +182,17 @@ def zip_folder(folderpath) -> str:
             for file in files:
                 file_path = os.path.join(root, file)
                 zipf.write(file_path, os.path.relpath(file_path, folderpath))
-                # Remove file after adding to the zip
                 os.remove(file_path)
     
     return zip_path
 
 
 async def move_sorted_playlist(metadata, user) -> str:
-    """
-    Moves the sorted playlist files into a new playlist folder.
-    Used since sorted tracks doest belong to a specific palylist folder
-    Returns:
-        str: path to the newly created playlist folder
-    """
-
     source_folder = f"{Config.DOWNLOAD_BASE_DIR}/{user['r_id']}/{metadata['provider']}"
     destination_folder = f"{Config.DOWNLOAD_BASE_DIR}/{user['r_id']}/{metadata['provider']}/{metadata['title']}"
 
     os.makedirs(destination_folder, exist_ok=True)
 
-    # get list of folders inside the source
     folders = [
         os.path.join(source_folder, name) for name in os.listdir(source_folder) if os.path.isdir(os.path.join(source_folder, name))
     ]
@@ -257,12 +204,6 @@ async def move_sorted_playlist(metadata, user) -> str:
 
 
 async def post_art_poster(user:dict, meta:dict):
-    """
-    Args:
-        markup: buttons if needed
-    Returns:
-        Message
-    """
     photo = meta['cover']
     if meta['type'] == 'album':
         caption = await format_string(lang.s.ALBUM_TEMPLATE, meta, user)
@@ -288,12 +229,6 @@ async def create_simple_text(meta, user):
 
 
 async def edit_art_poster(metadata, user, r_link, i_link, caption):
-    """
-    Edits Album/Playlist Art Poster with given information
-    Args:
-        metadata: metadata dict of item
-        caption: text to edit
-    """
     markup = links_button(r_link, i_link)
     await edit_message(
         metadata['poster_msg'],
@@ -303,27 +238,14 @@ async def edit_art_poster(metadata, user, r_link, i_link, caption):
 
 
 async def post_simple_message(user, meta, r_link=None, i_link=None):
-    """
-    Sends a simple message of item with button
-    Args:
-        user: user details
-        meta: metadata
-        markup: buttons if needed
-    Returns:
-        Message
-    """
     caption = await create_simple_text(meta, user)
     markup = links_button(r_link, i_link)
     await send_message(user, caption, markup=markup)
 
 
 async def progress_message(done, total, details):
-    """
-    Args:
-        done: how much task done
-        total: total number of tasks
-        details: Message, text (dict)
-    """
+    if total <= 0:
+        return
     progress_bar = "{0}{1}".format(
         ''.join(["▰" for i in range(math.floor((done/total) * 10))]),
         ''.join(["▱" for i in range(10 - math.floor((done/total) * 10))])
@@ -342,22 +264,12 @@ async def progress_message(done, total, details):
             None,
             False
         )
-    except FloodWait as e:
-        pass # dont update the message if flooded
+    except FloodWait:
+        pass
 
 
-async def cleanup(user=None, metadata=None, ):
-    """
-    Clean up after task completed - For concurrent downloads
-    Clean up after upload - For single download
-    
-    if metadata
-        Artist/Album/Playlist files are deleted
-    if user
-        user root folder is removed
-    
-    """
-    if metadata:
+async def cleanup(user=None, metadata=None):
+    if metadata and metadata.get('folderpath'):
         try:
             if metadata['type'] == 'album':
                 is_zip = True if bot_set.album_zip else False
@@ -366,21 +278,29 @@ async def cleanup(user=None, metadata=None, ):
             else:
                 is_zip = True if bot_set.playlist_zip else False
             if is_zip:
-                if type(metadata['folderpath']) == list:
+                if isinstance(metadata['folderpath'], list):
                     for i in metadata['folderpath']:
-                        os.remove(i)
+                        if os.path.exists(i):
+                            os.remove(i)
                 else:
-                    os.remove(metadata['folderpath'])
+                    if os.path.exists(metadata['folderpath']):
+                        os.remove(metadata['folderpath'])
             else:
-                shutil.rmtree(metadata['folderpath'])
-        except FileNotFoundError:
-            pass
-    if user:
-        try:
-            shutil.rmtree(f"{Config.DOWNLOAD_BASE_DIR}/{user['r_id']}/")
+                if os.path.exists(metadata['folderpath']):
+                    shutil.rmtree(metadata['folderpath'])
         except Exception as e:
-            LOGGER.info(e)
+            LOGGER.debug(f"Metadata cleanup notice: {e}")
+
+    if user and user.get('r_id'):
         try:
-            shutil.rmtree(f"{Config.DOWNLOAD_BASE_DIR}/{user['r_id']}-temp/")
+            base_dir = f"{Config.DOWNLOAD_BASE_DIR}/{user['r_id']}/"
+            if os.path.exists(base_dir):
+                shutil.rmtree(base_dir)
         except Exception as e:
-            LOGGER.info(e)
+            LOGGER.debug(f"User dir cleanup notice: {e}")
+        try:
+            temp_dir = f"{Config.DOWNLOAD_BASE_DIR}/{user['r_id']}-temp/"
+            if os.path.exists(temp_dir):
+                shutil.rmtree(temp_dir)
+        except Exception as e:
+            LOGGER.debug(f"Temp dir cleanup notice: {e}")
