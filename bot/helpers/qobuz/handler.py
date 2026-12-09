@@ -13,18 +13,14 @@ from ..uploder import track_upload, album_upload, artist_upload, playlist_upload
 async def start_qobuz(url:str, user:dict):
     items, item_id, type_dict, content = await check_type(url)
     if items:
-        # FOR ARTIST
         if type_dict['iterable_key'] == 'albums':
-                await start_artist(items, user, content)
+            await start_artist(items, user, content)
         else:
-        # FOR PLAYLIST 
             await start_playlist(items, content, user)
     else:
-        # FOR ALBUM
         if type_dict["album"]:
             await start_album(item_id, user)
         else:
-        # FOR TRACK
             await start_track(item_id, user, None)
 
 
@@ -33,12 +29,9 @@ async def start_album(item_id:int, user:dict, upload=True, basefolder=None):
     if err:
         return await send_message(user, err)
     
-    # Get user quality by doing a track request
     track_meta = await qobuz_api.get_track_url(album_meta['tracks'][0]['itemid'])
-
     _, album_meta['quality'] = await get_quality(track_meta)
     
-    # for convenience, do not post album poster if artist
     if upload:
         album_meta['poster_msg'] = await post_art_poster(user, album_meta)
 
@@ -49,11 +42,9 @@ async def start_album(item_id:int, user:dict, upload=True, basefolder=None):
     album_folder = sanitize_filepath(album_folder)
     album_meta['folderpath'] = album_folder
     
-    # concurrent
     tasks = []
     for track in album_meta['tracks']:
-        tasks.append(start_track(track['itemid'], user, track, False, album_folder))
-        
+        tasks.append(start_track(track['itemid'], user, track, False, album_folder, disable_msg=True))
     
     update_details = {
         'text': lang.s.DOWNLOAD_PROGRESS,
@@ -67,33 +58,20 @@ async def start_album(item_id:int, user:dict, upload=True, basefolder=None):
         await edit_message(user['bot_msg'], lang.s.ZIPPING)
         album_meta['folderpath'] = await zip_handler(album_meta['folderpath'])
 
-    # Upload
     if upload:
         await edit_message(user['bot_msg'], lang.s.UPLOADING)
         await album_upload(album_meta, user)
 
 
 async def start_track(item_id:int, user:dict, track_meta:dict | None, upload=True, basefolder=None, disable_link=False, disable_msg=False):
-    """
-    Args:
-        item_id: qobuz track id
-        user: user details
-        track_meta: prefetched meta
-        upload: enable upload or not
-        basefolder: base folder path to download track
-        disable_link: disable sending rclone link as message
-        disable_msg: disable uploading message
-    Returns:
-        Acknowledgement (bool) when finished
-    """
-    
     if not track_meta:
         track_meta, err = await get_track_metadata(item_id, user['r_id'])
         if err:
-            return await send_message(user, err)
+            if not disable_msg:
+                await send_message(user, err)
+            return False
         filepath = f"{Config.DOWNLOAD_BASE_DIR}/{user['r_id']}/{track_meta['provider']}/{track_meta['albumartist']}/{track_meta['album']}"
     else:
-        # set base file path if doesnt exist in metadata
         if track_meta['filepath'] == '' and basefolder is None:
             filepath = f"{Config.DOWNLOAD_BASE_DIR}/{user['r_id']}/{track_meta['provider']}/{track_meta['albumartist']}/{track_meta['album']}"
         else:
@@ -102,29 +80,30 @@ async def start_track(item_id:int, user:dict, track_meta:dict | None, upload=Tru
     raw_data = await qobuz_api.get_track_url(item_id)
     try:
         url = raw_data['url']
-    except KeyError:
-        return await send_message(user, lang.s.ERR_QOBUZ_NOT_AVAILABLE)
+    except (KeyError, TypeError):
+        if not disable_msg:
+            await send_message(user, lang.s.ERR_QOBUZ_NOT_AVAILABLE)
+        return False
         
     track_meta['extension'], track_meta['quality'] = await get_quality(raw_data)
 
-    # add filename to filepath
     filename = await format_string(Config.TRACK_NAME_FORMAT, track_meta, user)
     filepath += f"/{filename}.{track_meta['extension']}"
     filepath = sanitize_filepath(filepath)
-    track_meta['filepath'] = filepath
 
     err = await download_file(url, filepath)
     if err:
-        return await send_message(user, err)
+        if not disable_msg:
+            await send_message(user, err)
+        return False
     
+    track_meta['filepath'] = filepath
     await set_metadata(track_meta)
 
     if upload:
         await track_upload(track_meta, user, disable_link)
             
-    # Acknowledge task finished
     return True
-
 
 
 async def start_artist(albums, user, artist):
@@ -134,16 +113,13 @@ async def start_artist(albums, user, artist):
 
     upload_album = True
     if bot_set.artist_batch:
-        # for telegram, batch upload is not needed
         upload_album = True if bot_set.upload_mode == 'Telegram' else False
     if bot_set.artist_zip:
-        upload_album = False # final decision
+        upload_album = False
 
-    # no concurrent download
     for album in albums:
         await start_album(album['id'], user, upload_album, artist_meta['folderpath'])
 
-    # now upload artist folder as a whole
     if not upload_album:
         if bot_set.artist_zip:
             await edit_message(user['bot_msg'], lang.s.ZIPPING)
@@ -153,13 +129,10 @@ async def start_artist(albums, user, artist):
         await artist_upload(artist_meta, user)
 
 
-
 async def start_playlist(tracks, playlist, user):
     play_meta = await get_playlist_meta(playlist[0], tracks, user['r_id'])
     
     playlist_folder = None
-
-    # temp variable (telegram upload doesnt need sorting)
     playlist_sort = False if bot_set.upload_mode == 'Telegram' else bot_set.playlist_sort
     
     if not playlist_sort:
@@ -167,9 +140,15 @@ async def start_playlist(tracks, playlist, user):
         playlist_folder = sanitize_filepath(playlist_folder)
     play_meta['folderpath'] = playlist_folder
     
-    # Get user quality by doing a track request
-    track_meta = await qobuz_api.get_track_url(tracks[0]['id'])
-    _, play_meta['quality'] = await get_quality(track_meta)
+    play_meta['quality'] = "FLAC"
+    for t in tracks:
+        try:
+            t_url_data = await qobuz_api.get_track_url(t['id'])
+            if t_url_data and 'url' in t_url_data:
+                _, play_meta['quality'] = await get_quality(t_url_data)
+                break
+        except Exception:
+            continue
 
     update_details = {
         'text': lang.s.DOWNLOAD_PROGRESS,
@@ -180,20 +159,38 @@ async def start_playlist(tracks, playlist, user):
 
     play_meta['poster_msg'] = await post_art_poster(user, play_meta)
 
+    skipped_tracks = []
     upload = True
+
     if bot_set.playlist_conc:
         upload = False
         tasks = []
         for track in play_meta['tracks']:
-            tasks.append(start_track(track['itemid'], user, track, upload, playlist_folder))
+            tasks.append(start_track(track['itemid'], user, track, upload, playlist_folder, disable_msg=True))
         await run_concurrent_tasks(tasks, update_details)
+        skipped_tracks = [t['title'] for t in play_meta['tracks'] if not t.get('filepath')]
     else:
         i = 0
-        if bot_set.playlist_zip: upload = False
+        if bot_set.playlist_zip:
+            upload = False
         for track in play_meta['tracks']:
             await progress_message(i, len(play_meta['tracks']), update_details)
-            await start_track(track['itemid'], user, track, upload, playlist_folder, bot_set.disable_sort_link, True)
-            i+=1
+            try:
+                ok = await start_track(
+                    track['itemid'], user, track, upload, playlist_folder,
+                    disable_link=bot_set.disable_sort_link, disable_msg=True
+                )
+                if not ok:
+                    skipped_tracks.append(track['title'])
+            except Exception as e:
+                LOGGER.error(f"Skipped Qobuz playlist track {track.get('title')}: {e}")
+                skipped_tracks.append(track.get('title', str(track['itemid'])))
+            i += 1
+
+    play_meta['tracks'] = [t for t in play_meta['tracks'] if t.get('filepath')]
+
+    if not play_meta['tracks']:
+        return await send_message(user, "❌ Playlist ထဲမှ မည်သည့်သီချင်းကိုမျှ ဒေါင်း၍မရပါ။")
 
     if bot_set.playlist_zip:
         await edit_message(user['bot_msg'], lang.s.ZIPPING)
@@ -204,3 +201,9 @@ async def start_playlist(tracks, playlist, user):
     if not upload:
         await edit_message(user['bot_msg'], lang.s.UPLOADING)
         await playlist_upload(play_meta, user)
+
+    if skipped_tracks:
+        await send_message(
+            user,
+            f"⚠️ ဒေါင်းမရ၍ ကျော်လိုက်သော သီချင်း <b>{len(skipped_tracks)}</b> ပုဒ် ရှိပါသည်။"
+        )
