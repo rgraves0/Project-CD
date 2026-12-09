@@ -12,6 +12,7 @@ from config import Config
 from bot.tgclient import aio
 from bot.settings import bot_set
 from bot.logger import LOGGER
+from bot.helpers.utils import cleanup
 from bot.helpers.message import check_user, user_details
 from bot.helpers.tidal.tidal_api import tidalapi
 from bot.helpers.tidal.handler import start_tidal
@@ -21,7 +22,6 @@ from bot.helpers.qobuz.handler import start_qobuz
 CHPROTECT_URL = os.getenv("CHPROTECT_URL", "https://chprotect.thihazaw.workers.dev").rstrip("/")
 SYNC_SECRET = os.getenv("SYNC_SECRET", "")
 
-# မနက် 8:00 AM (ရန်ကုန်စံတော်ချိန်) တွင် အလိုအလျောက် တစ်နေ့စာ ၁၂ ခု ဒေါင်းမည့်အချိန်
 AUTO_DAILY_ENABLED = False
 DAILY_BATCH_HOUR_YANGON = 8
 DAILY_BATCH_COUNT = 12
@@ -91,7 +91,6 @@ async def find_random_album_for_artist(artist_name: str, downloaded_ids: set):
     candidates = []
     search_succeeded = False
 
-    # 1. Search on Tidal first
     if bot_set.tidal and tidalapi.saved:
         try:
             res = await tidalapi.search(artist_name, types='ARTISTS,ALBUMS', limit=30)
@@ -122,7 +121,6 @@ async def find_random_album_for_artist(artist_name: str, downloaded_ids: set):
         except Exception as e:
             LOGGER.error(f"AUTO-DL Tidal search error ({artist_name}): {e}")
 
-    # 2. Search on Qobuz if Tidal found nothing
     if not candidates and bot_set.qobuz:
         try:
             q_res = await qobuz_api.search_catalog(artist_name, search_type="albums", limit=40)
@@ -173,7 +171,7 @@ async def run_batch_auto_jobs(count: int = 1, notify_chat_id=None):
             )
 
         completed_count = 0
-        attempt_limit = count * 3  # Exhausted artists ကျော်ဖြတ်နိုင်ရန်
+        attempt_limit = count * 3
         attempts = 0
 
         while completed_count < count and attempts < attempt_limit:
@@ -202,7 +200,6 @@ async def run_batch_auto_jobs(count: int = 1, notify_chat_id=None):
 
                 if not picked:
                     if search_ok:
-                        # Artist ရဲ့ Album အားလုံး ကုန်သွားပြီဖြစ်ကြောင်း Channel Guard Bot သို့ အကြောင်းကြားပြီး စာရင်းမှ ဖယ်ရှားမည်
                         await report_artist_exhausted(artist_id=artist_id, artist_name=artist_name)
                     continue
 
@@ -250,6 +247,8 @@ async def run_batch_auto_jobs(count: int = 1, notify_chat_id=None):
                 LOGGER.error(f"AUTO-DL Failed ({target_url}): {e}")
                 await mark_task_done(link_id=link_id, status="failed")
                 await aio.send_message(admin_id, f"❌ <b>Auto-DL Error:</b> {e}")
+            finally:
+                await cleanup(fake_user)
 
         if count > 1:
             await aio.send_message(
