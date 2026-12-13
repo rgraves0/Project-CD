@@ -3,6 +3,7 @@ import os
 import aiofiles
 import asyncio
 
+from mutagen import File
 from shutil import copyfileobj
 from xml.etree import ElementTree
 
@@ -33,7 +34,6 @@ async def parse_url(url):
     for pattern, type_ in patterns:
         match = re.search(pattern, url)
         if match:
-            #return {"type": type_, "id": match.group(1)}
             return match.group(1), type_
     
     return None, None
@@ -78,7 +78,6 @@ async def get_stream_session(track_data: dict):
     quality = tidalapi.quality if format != 'flac_hires' else 'HI_RES_LOSSLESS'
     
     return session, quality
-    
 
 
 def parse_mpd(xml: bytes) -> list:
@@ -109,27 +108,20 @@ def parse_mpd(xml: bytes) -> list:
                 track_urls = [seg_template.get('initialization')]
                 start_number = int(seg_template.get('startNumber') or 1)
 
-                # https://dashif-documents.azurewebsites.net/Guidelines-TimingModel/master/Guidelines-TimingModel.html#addressing-explicit
-                # Also see example 9
                 seg_timeline = seg_template.find('SegmentTimeline')
                 if seg_timeline is not None:
                     seg_time_list = []
                     cur_time = 0
 
                     for s in seg_timeline.findall('S'):
-                        # Media segments start time
                         if s.get('t'):
                             cur_time = int(s.get('t'))
 
-                        # Segment reference
                         for i in range((int(s.get('r') or 0) + 1)):
                             seg_time_list.append(cur_time)
-                            # Add duration to current time
                             cur_time += int(s.get('d'))
 
-                    # Create list with $Number$ indices
                     seg_num_list = list(range(start_number, len(seg_time_list) + start_number))
-                    # Replace $Number$ with all the seg_num_list indices
                     track_urls += [seg_template.get('media').replace('$Number$', str(n)) for n in seg_num_list]
 
                 tracks.append(track_urls)
@@ -142,27 +134,53 @@ async def merge_tracks(temp_tracks: list, output_path: str):
         for temp_location in temp_tracks:
             async with aiofiles.open(temp_location, 'rb') as segment_file:
                 while True:
-                    chunk = await segment_file.read(1024 * 64)  # Read in chunks
+                    chunk = await segment_file.read(1024 * 64)
                     if not chunk:
                         break
                     await dest_file.write(chunk)
     
-    # Delete temp files asynchronously
     delete_tasks = [asyncio.to_thread(os.remove, temp_location) for temp_location in temp_tracks]
     await asyncio.gather(*delete_tasks)
 
-async def get_quality(stream_data: dict):
-    quality_dict = qualities = {
-        'LOW':'LOW',
-        'HIGH':'HIGH',
-        'LOSSLESS':'LOSSLESS',
-        'HI_RES':'MAX',
-        'HI_RES_LOSSLESS':'MAX'
-    }
 
-    if stream_data['audioMode'] == 'DOLBY_ATMOS':
+def _format_sample_rate(sample_rate_hz: int) -> str:
+    khz = sample_rate_hz / 1000.0
+    if khz.is_integer():
+        return f"{int(khz)}k"
+    return f"{khz:g}k"
+
+
+async def get_quality(stream_data: dict, filepath: str = None):
+    if stream_data.get('audioMode') == 'DOLBY_ATMOS':
         return 'Dolby ATMOS'
-    return quality_dict[stream_data['audioQuality']]
+
+    # 1. stream_data API ထဲတွင် bitDepth နှင့် sampleRate တိုက်ရိုက်ပါလာပါက အရင်ယူသုံးမည်
+    bit_depth = stream_data.get('bitDepth')
+    sample_rate = stream_data.get('sampleRate')
+    if bit_depth and sample_rate:
+        return f"{int(bit_depth)}B - {_format_sample_rate(int(sample_rate))}"
+
+    # 2. ဒေါင်းလုဒ်ဆွဲပြီးသား ဖိုင်လမ်းကြောင်း (filepath) ပေးထားပါက ဖိုင်ထဲမှ အတိအကျ ဖတ်ယူမည်
+    if filepath and os.path.exists(filepath):
+        try:
+            audio = File(filepath)
+            if audio and getattr(audio, 'info', None):
+                bits = getattr(audio.info, 'bits_per_sample', None)
+                s_rate = getattr(audio.info, 'sample_rate', None)
+                if bits and s_rate:
+                    return f"{int(bits)}B - {_format_sample_rate(int(s_rate))}"
+        except Exception:
+            pass
+
+    # 3. Fallback (ဖိုင်မဒေါင်းရသေးခင် API metadata တွင် မပါခဲ့ပါက)
+    quality_dict = {
+        'LOW': 'LOW',
+        'HIGH': 'HIGH',
+        'LOSSLESS': '16B - 44.1k',
+        'HI_RES': 'MAX',
+        'HI_RES_LOSSLESS': 'MAX'
+    }
+    return quality_dict.get(stream_data.get('audioQuality'), 'HIGH')
 
 
 async def sort_album_from_artist(album_data: dict):
@@ -178,7 +196,6 @@ async def sort_album_from_artist(album_data: dict):
 
     unique_albums = {}
 
-    # Get unique albums (check by mediaMetadata and choose one with more quality)
     for album in albums:
         unique_key = (album['title'], album['version'])
 
@@ -196,7 +213,6 @@ async def sort_album_from_artist(album_data: dict):
 
 
 async def ffmpeg_convert(input_file):
-    # FFMPEG Error Fix: -c:a copy နေရာတွင် -c:a flac ဖြင့် အစားထိုးပြီး FLAC သို့ စနစ်တကျ ပြောင်းလဲစေပါသည်
     cmd = f'ffmpeg -i "{input_file}" -c:a flac -loglevel error -y "{input_file}.flac"'
     task = await asyncio.create_subprocess_shell(cmd)
     await task.wait()
