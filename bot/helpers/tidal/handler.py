@@ -1,3 +1,4 @@
+import os
 import json
 import base64
 
@@ -75,8 +76,6 @@ async def start_track(track_id:int, user:dict, track_meta:dict | None, \
         return False
 
     if stream_data is not None:
-        track_meta['quality'] = await get_quality(stream_data)
-
         if stream_data['manifestMimeType'] == 'application/dash+xml':
             manifest = base64.b64decode(stream_data['manifest'])
             urls, track_codec = parse_mpd(manifest)
@@ -120,6 +119,9 @@ async def start_track(track_id:int, user:dict, track_meta:dict | None, \
             final_path = filepath + f".{track_meta['extension']}"
             os.rename(filepath, final_path)
 
+        # ဒေါင်းလုဒ်ဆွဲပြီးသား ဖိုင်အစစ်မှ Bit depth နှင့် Sample rate ကို တိတိကျကျ ဖတ်ယူမည်
+        track_meta['quality'] = await get_quality(stream_data, final_path)
+
         track_meta['filepath'] = final_path
         await set_metadata(track_meta)
 
@@ -156,11 +158,21 @@ async def start_album(album_id:int, user:dict, upload=True, basefolder=None):
 
     album_meta['quality'] = await get_quality(stream_data)
 
+    # MAX ဖြစ်နေပါက ပထမဆုံး သီချင်း ၁ ပုဒ်ကို အရင်ဒေါင်းပြီး Bit/Sample Rate အမှန်ကို ယူမည်
+    first_track_downloaded = False
+    if album_meta['quality'] == 'MAX' and album_meta['tracks']:
+        first_track = album_meta['tracks'][0]
+        ok = await start_track(first_track['itemid'], user, first_track, False, album_folder, session, quality, disable_msg=True)
+        if ok and first_track.get('quality'):
+            album_meta['quality'] = first_track['quality']
+            first_track_downloaded = True
+
     if upload:
         album_meta['poster_msg'] = await post_art_poster(user, album_meta)
 
     tasks = []
-    for track in album_meta['tracks']:
+    start_idx = 1 if first_track_downloaded else 0
+    for track in album_meta['tracks'][start_idx:]:
         tasks.append(start_track(track['itemid'], user, track, False, album_folder, session, quality, disable_msg=True))
 
     update_details = {
@@ -169,7 +181,8 @@ async def start_album(album_id:int, user:dict, upload=True, basefolder=None):
         'title': album_meta['title'],
         'type': album_meta['type']
     }
-    await run_concurrent_tasks(tasks, update_details)
+    if tasks:
+        await run_concurrent_tasks(tasks, update_details)
 
     if bot_set.album_zip:
         await edit_message(user['bot_msg'], lang.s.ZIPPING)
